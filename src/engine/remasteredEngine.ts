@@ -96,6 +96,19 @@ export class RemasteredEngine {
   private cursorRingBeta: THREE.Mesh | null = null;
   private hasPointerMoved = false;
 
+  // Luminous Wisp Starburst Ray Materials & Meshes for Wanderer & Spectra
+  private wanderWispMat: THREE.ShaderMaterial | null = null;
+  private spectraWispMat: THREE.ShaderMaterial | null = null;
+  private wanderWispUniforms: any = null;
+  private spectraWispUniforms: any = null;
+  private wanderWispMesh1: THREE.Mesh | null = null;
+  private wanderWispMesh2: THREE.Mesh | null = null;
+  private spectraWispMesh1: THREE.Mesh | null = null;
+  private spectraWispMesh2: THREE.Mesh | null = null;
+
+
+
+
   public liveParams: SimulationParams = {
     friction: 0.95,
     elasticity: 0.0007,
@@ -268,7 +281,7 @@ export class RemasteredEngine {
     this.camera = new THREE.PerspectiveCamera(65, width / height, 1, 6000);
     this.camera.position.z = this.liveParams.zoom;
 
-    // WANDERER (Repulsor Entity)
+    // WANDERER (Repulsor Entity) with Starburst Wisp Ray Shader
     this.wanderer = new THREE.Group();
     this.wanderer.add(new THREE.Mesh(
       new THREE.SphereGeometry(14, 24, 24),
@@ -282,10 +295,64 @@ export class RemasteredEngine {
       new THREE.TorusGeometry(16, 0.9, 16, 80),
       new THREE.MeshPhongMaterial({ color: 0x00e5ff, emissive: 0x00e5ff, emissiveIntensity: 10, transparent: true, opacity: 0.92 })
     );
-    this.wanderer.add(this.wanderRingAlpha, this.wanderRingBeta);
+
+    this.wanderWispUniforms = {
+      uTime: { value: 0 },
+      uBoost: { value: 0 },
+      uRot4D: { value: new THREE.Vector3() },
+      uColorInner: { value: new THREE.Color(0x00ffaa) },
+      uColorOuter: { value: new THREE.Color(0x00e5ff) },
+    };
+    const sharedWispVert = /* glsl */ `
+      uniform float uBoost;
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        vec4 mvCenter = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+        mvCenter.xy += position.xy * (1.0 + uBoost * 0.35);
+        gl_Position = projectionMatrix * mvCenter;
+      }
+    `;
+    const sharedWispFrag = /* glsl */ `
+      uniform float uTime;
+      uniform float uBoost;
+      uniform vec3 uRot4D;
+      uniform vec3 uColorInner;
+      uniform vec3 uColorOuter;
+      varying vec2 vUv;
+      void main() {
+        vec2 p = (vUv - 0.5) * 2.0;
+        float r = length(p);
+        if (r > 1.0) discard;
+        float angle = atan(p.y, p.x) + uRot4D.x * 0.8 + uRot4D.y * 0.6 + uRot4D.z * 0.5;
+        float warpAngle = angle + sin(r * 2.5 - uTime * 0.8) * (0.25 + uRot4D.z * 0.4);
+        float majorRays = pow(abs(cos(warpAngle * 2.0 + uTime * 0.75 + uRot4D.x * 1.5)), 64.0);
+        float minorRays = pow(abs(cos(warpAngle * 4.0 - uTime * 1.15 + uRot4D.y * 1.5)), 48.0);
+        float rayFalloff = exp(-r * 3.5) * (1.0 - smoothstep(0.40, 1.0, r));
+        float rayGlow = (majorRays * 1.2 + minorRays * 0.7) * rayFalloff;
+        float corona = exp(-r * 7.5) * 0.85 + exp(-r * 3.0) * 0.25;
+        float pulse = 0.8 + 0.3 * sin(uTime * 3.8 + r * 2.0 + uRot4D.y) + uBoost * 0.5;
+        float intensity = (corona * 1.1 + rayGlow * (3.8 + uBoost * 2.2)) * (1.0 + uBoost * 0.85) * pulse;
+        vec3 col = mix(uColorOuter, uColorInner, clamp(exp(-r * 3.8) + majorRays * 0.75, 0.0, 1.0));
+        gl_FragColor = vec4(col * intensity, clamp(intensity * 1.2, 0.0, 1.0));
+      }
+    `;
+
+    this.wanderWispMat = new THREE.ShaderMaterial({
+      uniforms: this.wanderWispUniforms,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: sharedWispVert,
+      fragmentShader: sharedWispFrag
+    });
+    this.wanderWispMesh1 = new THREE.Mesh(new THREE.PlaneGeometry(340, 340), this.wanderWispMat);
+    this.wanderWispMesh2 = new THREE.Mesh(new THREE.PlaneGeometry(340, 340), this.wanderWispMat);
+    this.wanderWispMesh2.rotation.y = Math.PI * 0.5;
+    this.wanderer.add(this.wanderRingAlpha, this.wanderRingBeta, this.wanderWispMesh1, this.wanderWispMesh2);
     this.scene.add(this.wanderer);
 
-    // SPECTRA (Attractor Entity)
+    // SPECTRA (Attractor Entity) with Starburst Wisp Ray Shader
     this.spectraGroup = new THREE.Group();
     this.spectraMesh = new THREE.Mesh(
       new THREE.OctahedronGeometry(15, 0),
@@ -299,8 +366,28 @@ export class RemasteredEngine {
       new THREE.TorusGeometry(15, 0.8, 16, 80),
       new THREE.MeshPhongMaterial({ emissive: 0xffff00, emissiveIntensity: 12, transparent: true, opacity: 0.92 })
     );
-    this.spectraGroup.add(this.spectraMesh, this.spectraRingAlpha, this.spectraRingBeta);
+
+    this.spectraWispUniforms = {
+      uTime: { value: 0 },
+      uBoost: { value: 0 },
+      uRot4D: { value: new THREE.Vector3() },
+      uColorInner: { value: new THREE.Color(0xff00aa) },
+      uColorOuter: { value: new THREE.Color(0xffff00) },
+    };
+    this.spectraWispMat = new THREE.ShaderMaterial({
+      uniforms: this.spectraWispUniforms,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: sharedWispVert,
+      fragmentShader: sharedWispFrag
+    });
+    this.spectraWispMesh1 = new THREE.Mesh(new THREE.PlaneGeometry(340, 340), this.spectraWispMat);
+    this.spectraWispMesh2 = new THREE.Mesh(new THREE.PlaneGeometry(340, 340), this.spectraWispMat);
+    this.spectraWispMesh2.rotation.x = Math.PI * 0.5;
+    this.spectraGroup.add(this.spectraMesh, this.spectraRingAlpha, this.spectraRingBeta, this.spectraWispMesh1, this.spectraWispMesh2);
     this.scene.add(this.spectraGroup);
+
 
     // LIGHTS
     this.staticSun = new THREE.DirectionalLight(0xffffff, this.liveParams.sunIntensity);
@@ -335,6 +422,7 @@ export class RemasteredEngine {
     this.scene.add(this.cursorGroup);
 
     // FADE TRAIL PASS (Pure Pitch Black for deep contrast)
+
     this.fadeScene = new THREE.Scene();
     this.fadeCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     this.fadeMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: this.liveParams.trailOpacity });
@@ -1403,6 +1491,9 @@ export class RemasteredEngine {
       Math.sin(tW * 0.6) * 500,
       Math.sin(tW * 1.0) * 450
     );
+    this.wanderer.rotation.x += dt * 0.6;
+    this.wanderer.rotation.y += dt * 0.8;
+    this.wanderer.rotation.z += dt * 0.4;
     this.wanderLight.position.copy(this.wanderer.position);
     this.wanderLight.color.setHSL(hueW, 1, 0.5);
 
@@ -1415,6 +1506,9 @@ export class RemasteredEngine {
       Math.sin(tS * 0.73) * 450,
       Math.sin(tS * 1.17) * 400
     );
+    this.spectraGroup.rotation.x -= dt * 0.7;
+    this.spectraGroup.rotation.y += dt * 0.9;
+    this.spectraGroup.rotation.z -= dt * 0.5;
     this.spectraLight.position.copy(this.spectraGroup.position);
     this.spectraLight.color.setHSL(hueS, 1, 0.5);
 
@@ -1443,6 +1537,66 @@ export class RemasteredEngine {
         this.cursorGroup.scale.setScalar(pulseScale);
       }
     }
+
+    // Update Wanderer & Spectra Starburst Wisp Ray Shaders, 7-color spectrum cycle & 3D rotations
+    if (this.wanderWispUniforms && this.spectraWispUniforms) {
+      this.wanderWispUniforms.uTime.value = time * 1.2;
+      this.wanderWispUniforms.uBoost.value = effectiveBoost;
+      this.wanderWispUniforms.uRot4D.value.set(this.ang4.xw, this.ang4.yw, this.ang4.zw);
+
+      this.spectraWispUniforms.uTime.value = time * 1.5;
+      this.spectraWispUniforms.uBoost.value = effectiveBoost;
+      this.spectraWispUniforms.uRot4D.value.set(-this.ang4.xw * 1.2, this.ang4.yw * 0.9, this.ang4.zw * 1.3);
+
+      const spectralColors = [
+        new THREE.Color(0xff0044), // Crimson Red
+        new THREE.Color(0xff6600), // Vivid Orange
+        new THREE.Color(0xffcc00), // Golden Yellow
+        new THREE.Color(0x00ff66), // Emerald Green
+        new THREE.Color(0x00e5ff), // Electric Cyan
+        new THREE.Color(0x0044ff), // Deep Blue
+        new THREE.Color(0x9900ff)  // Radiant Violet
+      ];
+      const safeHueW = ((hueW % 1) + 1) % 1;
+      const safeHueS = ((hueS % 1) + 1) % 1;
+
+      const idx1 = Math.max(0, Math.min(6, Math.floor(safeHueW * 7) % 7));
+      const idx2 = (idx1 + 1) % 7;
+      const blend = (safeHueW * 7) % 1;
+      const wanderCol = spectralColors[idx1].clone().lerp(spectralColors[idx2], blend);
+
+      const sIdx1 = Math.max(0, Math.min(6, Math.floor(safeHueS * 7) % 7));
+      const sIdx2 = (sIdx1 + 1) % 7;
+      const sBlend = (safeHueS * 7) % 1;
+      const spectraCol = spectralColors[sIdx1].clone().lerp(spectralColors[sIdx2], sBlend);
+
+      this.wanderWispUniforms.uColorInner.value.copy(wanderCol);
+      this.wanderWispUniforms.uColorOuter.value.copy(spectralColors[(idx1 + 2) % 7]);
+      this.spectraWispUniforms.uColorInner.value.copy(spectraCol);
+      this.spectraWispUniforms.uColorOuter.value.copy(spectralColors[(sIdx1 + 2) % 7]);
+
+      if (this.wanderWispMesh1 && this.wanderWispMesh2) {
+        this.wanderWispMesh1.rotation.z += dt * 0.9;
+        this.wanderWispMesh1.rotation.x += dt * 0.4;
+        this.wanderWispMesh2.rotation.x -= dt * 1.1;
+        this.wanderWispMesh2.rotation.y += dt * 0.7;
+        const pScale = 1.0 + 0.15 * Math.sin(time * 3.8) + effectiveBoost * 0.3;
+        this.wanderWispMesh1.scale.setScalar(pScale);
+        this.wanderWispMesh2.scale.setScalar(pScale);
+      }
+      if (this.spectraWispMesh1 && this.spectraWispMesh2) {
+        this.spectraWispMesh1.rotation.y -= dt * 1.0;
+        this.spectraWispMesh1.rotation.z += dt * 0.5;
+        this.spectraWispMesh2.rotation.z += dt * 1.2;
+        this.spectraWispMesh2.rotation.x -= dt * 0.8;
+        const pScaleS = 1.0 + 0.15 * Math.sin(time * 3.8 + 1.57) + effectiveBoost * 0.3;
+        this.spectraWispMesh1.scale.setScalar(pScaleS);
+        this.spectraWispMesh2.scale.setScalar(pScaleS);
+      }
+    }
+
+
+
 
     if (!this.renderer || !this.fadeScene || !this.fadeCamera || !this.fadeMat || !this.scene || !this.camera) return;
 
